@@ -7,12 +7,12 @@ export default defineConfig({
   base: '/en_daily/',
 
   head: [
-    ['link', { rel: 'icon', type: 'image/svg+xml', href: '/en_daily/favicon.svg' }],
+    ['link', { rel: 'icon', type: 'image/jpeg', href: '/en_daily/logo.jpeg' }],
     ['meta', { name: 'viewport', content: 'width=device-width, initial-scale=1.0' }],
   ],
 
   themeConfig: {
-    logo: '/logo.svg',
+    logo: '/logo.jpeg',
     siteTitle: 'English Daily',
 
     nav: [
