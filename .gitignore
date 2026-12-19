@@ -1,0 +1,29 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# Dependency directory (already tracked in this repo; ignored going forward)
+node_modules/
+
+# VitePress
+docs/.vitepress/cache/
+docs/.vitepress/dist/
+docs/.vitepress/temp/
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# Backups
+docs_backup/
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini

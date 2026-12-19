@@ -1,0 +1,27 @@
+{
+  "name": "en_daily",
+  "version": "1.0.0",
+  "description": "职场英语每日练习指南 - 邮件、Teams、会议实用句型",
+  "type": "module",
+  "scripts": {
+    "docs:dev": "vitepress dev docs",
+    "docs:build": "vitepress build docs",
+    "docs:preview": "vitepress preview docs",
+    "sync:md": "node scripts/sync-markdown.js"
+  },
+  "keywords": [
+    "english",
+    "learning",
+    "workplace",
+    "email",
+    "teams",
+    "meeting",
+    "phrases"
+  ],
+  "author": "",
+  "license": "MIT",
+  "devDependencies": {
+    "vitepress": "^2.0.0-alpha.21",
+    "vue": "^3.5.48"
+  }
+}
