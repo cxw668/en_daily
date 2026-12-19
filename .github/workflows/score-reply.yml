@@ -1,0 +1,40 @@
+name: Score My Email Reply
+
+on:
+  workflow_dispatch:
+    inputs:
+      reply:
+        description: '你回复邮件的英文正文（直接粘贴你回复的内容）'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  score:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Score the reply
+        env:
+          REPLY_TEXT: ${{ github.event.inputs.reply }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY || vars.OPENROUTER_API_KEY }}
+          OPENROUTER_MODEL: ${{ secrets.OPENROUTER_MODEL || vars.OPENROUTER_MODEL }}
+          OPENROUTER_SITE_URL: ${{ secrets.OPENROUTER_SITE_URL || vars.OPENROUTER_SITE_URL }}
+          OPENROUTER_APP_NAME: ${{ secrets.OPENROUTER_APP_NAME || vars.OPENROUTER_APP_NAME }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL || vars.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || vars.SUPABASE_SERVICE_ROLE_KEY }}
+          QQ_SMTP_TO: ${{ secrets.QQ_SMTP_TO || vars.QQ_SMTP_TO }}
+        run: node scripts/score-reply.js

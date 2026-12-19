@@ -1,0 +1,36 @@
+name: Weekly Review
+
+on:
+  schedule:
+    # 周一 00:15 UTC = 北京时间周一 08:15（回顾上周一至周日）
+    - cron: '15 0 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate weekly review
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL || vars.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || vars.SUPABASE_SERVICE_ROLE_KEY }}
+          QQ_SMTP_USER: ${{ secrets.QQ_SMTP_USER || vars.QQ_SMTP_USER }}
+          QQ_SMTP_PASS: ${{ secrets.QQ_SMTP_PASS || vars.QQ_SMTP_PASS }}
+          QQ_SMTP_TO: ${{ secrets.QQ_SMTP_TO || vars.QQ_SMTP_TO }}
+          QQ_SMTP_NAME: ${{ secrets.QQ_SMTP_NAME || vars.QQ_SMTP_NAME }}
+        run: node scripts/weekly-review.js

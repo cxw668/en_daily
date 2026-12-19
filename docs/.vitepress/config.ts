@@ -36,6 +36,7 @@ export default defineConfig({
         {
           text: '📧 邮件/Teams 实用句型',
           items: [
+            { text: 'SMTP 定时邮件设置', link: '/Email-SMTP-Setup' },
             { text: '问候与自我介绍', link: '/GreetingPhrases' },
             { text: '结束语与祝福', link: '/ClosingPhrases' },
             { text: '请假/缺勤/迟到/早退', link: '/AbsencePhrases' },

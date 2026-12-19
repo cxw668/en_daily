@@ -7,7 +7,14 @@
     "docs:dev": "vitepress dev docs",
     "docs:build": "vitepress build docs",
     "docs:preview": "vitepress preview docs",
-    "sync:md": "node scripts/sync-markdown.js"
+    "sync:md": "node scripts/sync-markdown.js",
+    "email:setup": "node scripts/setup-email.js",
+    "email:send": "node --env-file-if-exists=.env scripts/send-email.js",
+    "email:score": "node --env-file-if-exists=.env scripts/score-reply.js",
+    "weekly:review": "node --env-file-if-exists=.env scripts/weekly-review.js"
+  },
+  "engines": {
+    "node": ">=22"
   },
   "keywords": [
     "english",
@@ -25,6 +32,7 @@
     "vue": "^3.5.48"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.120.1"
+    "@supabase/supabase-js": "^2.120.1",
+    "nodemailer": "^10.6.8"
   }
 }
