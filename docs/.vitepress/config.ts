@@ -4,10 +4,10 @@ export default defineConfig({
   title: 'English Daily / 英语每日练习',
   description: '职场英语学习指南 - 邮件、Teams、会议实用句型',
   lang: 'zh-CN',
-  base: '/en_daily/',
+  base: '/',
 
   head: [
-    ['link', { rel: 'icon', type: 'image/jpeg', href: '/en_daily/logo.jpeg' }],
+    ['link', { rel: 'icon', type: 'image/jpeg', href: '/logo.jpeg' }],
     ['meta', { name: 'viewport', content: 'width=device-width, initial-scale=1.0' }],
   ],
 
