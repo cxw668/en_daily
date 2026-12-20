@@ -130,7 +130,6 @@ supabase/
   check-replies.yml
   score-reply.yml
   weekly-review.yml
-  deploy.yml
 .env.example           # 环境变量模板
 ```
 
