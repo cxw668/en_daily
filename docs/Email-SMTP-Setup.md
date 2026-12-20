@@ -28,7 +28,7 @@ score-reply 逻辑调用 OpenRouter 模型（默认 nvidia/nemotron-3.5-super-vl
 
 ### 1. 创建 Supabase 表与索引
 
-打开 Supabase Dashboard → **SQL Editor**，把 [`supabase/schema.sql`](../supabase/schema.sql) 的全部内容粘贴进去执行一次。脚本是幂等的，可重复执行。
+打开 Supabase Dashboard → **SQL Editor**，把仓库中 `supabase/schema.sql` 的全部内容粘贴进去执行一次。脚本是幂等的，可重复执行。
 
 会创建 4 张表与对应索引：
 
@@ -51,7 +51,7 @@ score-reply 逻辑调用 OpenRouter 模型（默认 nvidia/nemotron-3.5-super-vl
 2. **设置 → 账户 → SMTP/IMAP/POP3 服务 → 开启 SMTP 服务**。
 3. 按提示完成短信验证，得到 **16 位授权码**（不是 QQ 登录密码）。
 4. 同一页面同时开启 **IMAP/SMTP 服务**（自动收信打分需要 IMAP，授权码与 SMTP 共用）。
-5. 如果之前已经执行过旧版 schema，请重新在 Supabase SQL Editor 执行最新版 [`supabase/schema.sql`](../supabase/schema.sql)，它会为 `user_replies` 增加 `source_message_id` 列和唯一索引（用于回复去重）。
+5. 如果之前已经执行过旧版 schema，请重新在 Supabase SQL Editor 执行最新版 `supabase/schema.sql`，它会为 `user_replies` 增加 `source_message_id` 列和唯一索引（用于回复去重）。
 
 本地可用 `npm run email:setup` 交互式写入 `.env`（已被 `.gitignore` 忽略）。
 
