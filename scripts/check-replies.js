@@ -2,7 +2,7 @@
 /**
  * check-replies.js
  * ----------------
- * 通过 IMAP 读取 QQ 邮箱中未读的练习回复邮件：
+ * 通过 IMAP 回溯最近 7 天的 QQ 邮箱邮件（不限于未读），识别其中的练习回复：
  *   1. 识别回复（主题含 English Daily 且为 Re:/回复:，或 In-Reply-To 命中已发邮件）
  *   2. 清理引用的原邮件内容，只保留用户新写的英文正文
  *   3. 复用 score-reply.js 的打分逻辑（OpenRouter，失败降级本地规则）
@@ -99,7 +99,7 @@ function headerMessageIds(parsed) {
   return ids
 }
 
-async function resolveEmailId(parsed) {
+async function findEmailIdFromHeaders(parsed) {
   for (const id of headerMessageIds(parsed)) {
     try {
       const emailId = await findEmailIdByMessageId(id)
@@ -108,6 +108,12 @@ async function resolveEmailId(parsed) {
       console.warn(`⚠️ 按 Message-ID 查询邮件失败（${id}）：${err?.message || err}`)
     }
   }
+  return null
+}
+
+async function resolveEmailId(parsed) {
+  const matched = await findEmailIdFromHeaders(parsed)
+  if (matched) return matched
   try {
     return await findLatestEmailId(process.env.QQ_SMTP_TO)
   } catch (err) {
@@ -123,7 +129,10 @@ async function resolveEmailId(parsed) {
 async function processMessage(parsed) {
   const subject = parsed.subject || ''
   const inReplyTo = parsed.inReplyTo || ''
-  if (!isDailyReply(subject, Boolean(inReplyTo))) return 'skipped'
+  const matchedEmailId = await findEmailIdFromHeaders(parsed)
+
+  // 识别方式：主题为 Re:/回复: English Daily，或 In-Reply-To/References 命中已发练习邮件
+  if (!matchedEmailId && !isDailyReply(subject, Boolean(inReplyTo))) return 'skipped'
 
   const rawText = parsed.text || (parsed.html ? htmlToText(parsed.html) : '')
   const replyText = cleanReplyText(rawText)
@@ -137,7 +146,7 @@ async function processMessage(parsed) {
     return 'duplicate'
   }
 
-  const emailId = await resolveEmailId(parsed)
+  const emailId = matchedEmailId || (await resolveEmailId(parsed))
   const scored = await scoreReplyText(replyText)
 
   const replyRow = await storeReply({
@@ -174,10 +183,10 @@ async function processMessage(parsed) {
 }
 
 function getImapConfig() {
-  const user = process.env.QQ_SMTP_USER
-  const pass = process.env.QQ_SMTP_PASS
+  const user = process.env.QQ_IMAP_USER || process.env.QQ_SMTP_USER
+  const pass = process.env.QQ_IMAP_PASS || process.env.QQ_SMTP_PASS
   if (!user || !pass) {
-    throw new Error('缺少 QQ_SMTP_USER 或 QQ_SMTP_PASS，无法连接 IMAP')
+    throw new Error('缺少 QQ_IMAP_USER/QQ_SMTP_USER 或 QQ_IMAP_PASS/QQ_SMTP_PASS，无法连接 IMAP')
   }
   return {
     host: process.env.QQ_IMAP_HOST || 'imap.qq.com',
@@ -193,13 +202,14 @@ async function main() {
   const results = { processed: 0, duplicate: 0, skipped: 0, failed: 0 }
 
   await client.connect()
-  console.log('📬 已连接 IMAP 邮箱，开始检查未读回复…')
+  console.log('📬 已连接 IMAP 邮箱，开始回溯最近 7 天的回复邮件…')
 
   const lock = await client.getMailboxLock('INBOX')
   try {
     const since = new Date(Date.now() - LOOKBACK_DAYS * 24 * 60 * 60 * 1000)
-    const uids = await client.search({ unseen: true, since }, { uid: true })
-    console.log(`🔎 最近 ${LOOKBACK_DAYS} 天未读邮件：${uids.length} 封`)
+    // 不限定未读：即使回复已被打开，也能补打分；重复邮件由 source_message_id 去重
+    const uids = await client.search({ since }, { uid: true })
+    console.log(`🔎 最近 ${LOOKBACK_DAYS} 天邮件：${uids.length} 封（已读未读都检查）`)
 
     for (const uid of uids) {
       let message

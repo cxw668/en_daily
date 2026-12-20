@@ -39,4 +39,6 @@ jobs:
           QQ_SMTP_NAME: ${{ secrets.QQ_SMTP_NAME || vars.QQ_SMTP_NAME }}
           QQ_IMAP_HOST: ${{ secrets.QQ_IMAP_HOST || vars.QQ_IMAP_HOST }}
           QQ_IMAP_PORT: ${{ secrets.QQ_IMAP_PORT || vars.QQ_IMAP_PORT }}
+          QQ_IMAP_USER: ${{ secrets.QQ_IMAP_USER || vars.QQ_IMAP_USER }}
+          QQ_IMAP_PASS: ${{ secrets.QQ_IMAP_PASS || vars.QQ_IMAP_PASS }}
         run: node scripts/check-replies.js

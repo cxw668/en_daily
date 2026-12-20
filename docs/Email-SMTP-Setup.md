@@ -9,7 +9,7 @@ QQ 邮箱 SMTP 发送今日写作练习邮件 → 记录写入 Supabase emails_s
         ↓
 你直接回复这封邮件（写出英文答案）
         ↓
-check-replies.yml 每 15 分钟通过 IMAP 检查未读回复
+check-replies.yml 每 15 分钟通过 IMAP 回溯最近 7 天邮件（已读未读都检查，按 Message-ID 去重）
         ↓
 score-reply 逻辑调用 OpenRouter 模型（默认 nvidia/nemotron-3.5-super-vl:free）打分
         ↓
@@ -73,6 +73,8 @@ score-reply 逻辑调用 OpenRouter 模型（默认 nvidia/nemotron-3.5-super-vl
 | `QQ_SMTP_NAME` | 否 | 发件人显示名称，默认 `English Daily` |
 | `QQ_IMAP_HOST` | 否 | IMAP 主机，默认 `imap.qq.com` |
 | `QQ_IMAP_PORT` | 否 | IMAP 端口，默认 `993`（SSL） |
+| `QQ_IMAP_USER` | 否 | 收信邮箱账号，默认复用 `QQ_SMTP_USER` |
+| `QQ_IMAP_PASS` | 否 | 收信邮箱授权码，默认复用 `QQ_SMTP_PASS` |
 | `VITE_SUPABASE_URL` | 否 | 仅 docs 站点的前端 SupabaseData 组件使用 |
 | `VITE_SUPABASE_ANON_KEY` | 否 | 同上，仅前端使用 anon key |
 
