@@ -4,8 +4,10 @@
  *
  * Exported functions:
  *   logEmailSent        - Log an email send event
- *   findLatestEmailId   - Find the latest emails_sent.id for a recipient
- *   storeReply          - Store a user reply email
+ *   findLatestEmailId          - Find the latest emails_sent.id for a recipient
+ *   findEmailIdByMessageId     - Find emails_sent.id by SMTP Message-ID
+ *   findReplyBySourceMessageId - Check whether an inbound email was already processed
+ *   storeReply                 - Store a user reply email
  *   storeScore          - Store a scoring result
  *   getWeeklyStats      - Get stats for a given week range
  *   createWeeklyReview  - Upsert a weekly review record
@@ -25,6 +27,7 @@
  * @property {string | null} email_id
  * @property {string} reply_text
  * @property {string} source
+ * @property {string | null} source_message_id
  * @property {string} received_at
  *
  * @typedef {Object} ScoreRecord
@@ -148,21 +151,72 @@ export async function findLatestEmailId(recipientEmail) {
 }
 
 /**
+ * Find the emails_sent.id whose SMTP Message-ID matches the given header value.
+ * Tries both the bracketed and bare forms because mail clients differ.
+ *
+ * @param {string} messageId - Message-ID header value, e.g. "<abc@qq.com>"
+ * @returns {Promise<string | null>}
+ */
+export async function findEmailIdByMessageId(messageId) {
+  if (!messageId) return null
+  const bare = messageId.replace(/^<|>$/g, '').trim()
+  const candidates = [...new Set([messageId.trim(), bare, `<${bare}>`])]
+
+  const { data, error } = await getSupabase()
+    .from('emails_sent')
+    .select('id')
+    .in('message_id', candidates)
+    .order('sent_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+
+  if (error) {
+    throw dbError('Failed to find email id by message_id in emails_sent', error)
+  }
+
+  return data ? data.id : null
+}
+
+/**
+ * Check whether an inbound email (by Message-ID) has already been stored.
+ *
+ * @param {string} sourceMessageId - Inbound email Message-ID
+ * @returns {Promise<string | null>} Existing user_replies.id or null
+ */
+export async function findReplyBySourceMessageId(sourceMessageId) {
+  if (!sourceMessageId) return null
+
+  const { data, error } = await getSupabase()
+    .from('user_replies')
+    .select('id')
+    .eq('source_message_id', sourceMessageId)
+    .maybeSingle()
+
+  if (error) {
+    throw dbError('Failed to find reply by source_message_id in user_replies', error)
+  }
+
+  return data ? data.id : null
+}
+
+/**
  * Store a user reply to the user_replies table.
  *
  * @param {Object} params
  * @param {string | null} [params.email_id] - Associated emails_sent.id (nullable)
  * @param {string} params.reply_text - User's reply text
  * @param {string} [params.source] - Reply source; defaults to 'workflow_dispatch'
+ * @param {string | null} [params.source_message_id] - Inbound email Message-ID (for IMAP dedupe)
  * @returns {Promise<UserReplyRecord>} The inserted row
  */
-export async function storeReply({ email_id, reply_text, source }) {
+export async function storeReply({ email_id, reply_text, source, source_message_id }) {
   const { data, error } = await getSupabase()
     .from('user_replies')
     .insert({
       email_id: email_id ?? null,
       reply_text,
       source: source || 'workflow_dispatch',
+      source_message_id: source_message_id ?? null,
     })
     .select()
     .single()

@@ -41,8 +41,12 @@ create table if not exists public.user_replies (
   email_id uuid references public.emails_sent(id) on delete set null,
   reply_text text not null,
   source text not null default 'workflow_dispatch',
+  source_message_id text,
   received_at timestamptz not null default now()
 );
+
+-- For projects created before source_message_id was added (idempotent migration)
+alter table public.user_replies add column if not exists source_message_id text;
 
 -- ----------------------------------------------------------------------------
 -- scores: LLM scoring result for each reply
@@ -94,6 +98,10 @@ create index if not exists idx_user_replies_received_at
 
 create index if not exists idx_user_replies_email_id
   on public.user_replies (email_id);
+
+create unique index if not exists idx_user_replies_source_message_id
+  on public.user_replies (source_message_id)
+  where source_message_id is not null;
 
 create index if not exists idx_scores_reply_id
   on public.scores (reply_id);

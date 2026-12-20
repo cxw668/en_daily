@@ -180,8 +180,8 @@ function buildDailyEmail() {
       <strong>📝 怎么做：</strong>
       <ul>
         <li>用英文写出你的回复邮件 / Teams 消息（可直接参考上面的提示句型）。</li>
-        <li><strong>直接“回复”这封邮件</strong>，把你的英文写作发回来。</li>
-        <li>或者把回复正文复制下来，在 GitHub 仓库点击 <strong>Actions → “Score My Email Reply” → Run workflow</strong>，粘贴正文即可自动打分（由 OpenRouter 模型驱动）。</li>
+        <li><strong>直接“回复”这封邮件</strong>，用英文写出你的回复即可。系统会每 15 分钟自动检查回复并打分，然后把打分结果邮件发回给你。</li>
+        <li>也可以把回复正文复制下来，在 GitHub 仓库点击 <strong>Actions → “Score My Email Reply” → Run workflow</strong> 手动打分。</li>
       </ul>
     </div>
 
@@ -204,8 +204,8 @@ ${today.task}
 
 怎么做：
 1. 用英文写出你的回复邮件 / Teams 消息。
-2. 直接回复这封邮件，把你的写作发回来。
-3. 或者把回复正文复制到 GitHub Actions 的 "Score My Email Reply"  workflow 中运行，即可自动获得“正确性 / 礼貌度 / Teams-Outlook 适配度”打分及润色建议（由 OpenRouter 模型驱动）。
+2. 直接回复这封邮件，把你的英文写作发回来；系统会每 15 分钟自动检查回复并打分，然后把打分结果邮件发回给你。
+3. 也可以把回复正文复制到 GitHub Actions 的 "Score My Email Reply" workflow 中手动打分，获得“正确性 / 礼貌度 / Teams-Outlook 适配度”打分及润色建议。
 
 English Daily / 英语每日练习
 `

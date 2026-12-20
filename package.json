@@ -11,6 +11,7 @@
     "email:setup": "node scripts/setup-email.js",
     "email:send": "node --env-file-if-exists=.env scripts/send-email.js",
     "email:score": "node --env-file-if-exists=.env scripts/score-reply.js",
+    "email:check": "node --env-file-if-exists=.env scripts/check-replies.js",
     "weekly:review": "node --env-file-if-exists=.env scripts/weekly-review.js"
   },
   "engines": {
@@ -33,6 +34,8 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.1",
+    "imapflow": "^2.15.1",
+    "mailparser": "^3.15.6",
     "nodemailer": "^10.6.8"
   }
 }

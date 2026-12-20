@@ -3,15 +3,17 @@
 English Daily 通过 GitHub Actions 实现全自动闭环：
 
 ```
-每天 08:00（北京时间） daily-email.yml
+每天 08:07（北京时间） daily-email.yml
         ↓
 QQ 邮箱 SMTP 发送今日写作练习邮件 → 记录写入 Supabase emails_sent
         ↓
-你回复邮件后，把正文粘贴到 Actions → Score My Email Reply → Run workflow
+你直接回复这封邮件（写出英文答案）
         ↓
-score-reply.js 调用 OpenRouter 模型（默认 nvidia/nemotron-3.5-super-vl:free）打分
+check-replies.yml 每 15 分钟通过 IMAP 检查未读回复
         ↓
-回复写入 user_replies，打分写入 scores（自动关联最新一封 emails_sent）
+score-reply 逻辑调用 OpenRouter 模型（默认 nvidia/nemotron-3.5-super-vl:free）打分
+        ↓
+回复写入 user_replies（source_message_id 去重），打分写入 scores，并回邮打分结果
         ↓
 每周一 08:15（北京时间） weekly-review.yml
         ↓
@@ -19,6 +21,8 @@ score-reply.js 调用 OpenRouter 模型（默认 nvidia/nemotron-3.5-super-vl:fr
         ↓
 生成中文回顾并发送邮件
 ```
+
+也可以继续用 Actions → **Score My Email Reply** 手动粘贴正文打分。
 
 ## 一、一次性准备
 
@@ -46,6 +50,8 @@ score-reply.js 调用 OpenRouter 模型（默认 nvidia/nemotron-3.5-super-vl:fr
 1. 登录 [QQ 邮箱](https://mail.qq.com) 网页版。
 2. **设置 → 账户 → SMTP/IMAP/POP3 服务 → 开启 SMTP 服务**。
 3. 按提示完成短信验证，得到 **16 位授权码**（不是 QQ 登录密码）。
+4. 同一页面同时开启 **IMAP/SMTP 服务**（自动收信打分需要 IMAP，授权码与 SMTP 共用）。
+5. 如果之前已经执行过旧版 schema，请重新在 Supabase SQL Editor 执行最新版 [`supabase/schema.sql`](../supabase/schema.sql)，它会为 `user_replies` 增加 `source_message_id` 列和唯一索引（用于回复去重）。
 
 本地可用 `npm run email:setup` 交互式写入 `.env`（已被 `.gitignore` 忽略）。
 
@@ -65,6 +71,8 @@ score-reply.js 调用 OpenRouter 模型（默认 nvidia/nemotron-3.5-super-vl:fr
 | `QQ_SMTP_PASS` | 是 | QQ 邮箱 SMTP 授权码，务必放在 Secrets |
 | `QQ_SMTP_TO` | 是 | 收件人邮箱（可与发件人相同） |
 | `QQ_SMTP_NAME` | 否 | 发件人显示名称，默认 `English Daily` |
+| `QQ_IMAP_HOST` | 否 | IMAP 主机，默认 `imap.qq.com` |
+| `QQ_IMAP_PORT` | 否 | IMAP 端口，默认 `993`（SSL） |
 | `VITE_SUPABASE_URL` | 否 | 仅 docs 站点的前端 SupabaseData 组件使用 |
 | `VITE_SUPABASE_ANON_KEY` | 否 | 同上，仅前端使用 anon key |
 
@@ -74,9 +82,12 @@ score-reply.js 调用 OpenRouter 模型（默认 nvidia/nemotron-3.5-super-vl:fr
 
 | 工作流 | 触发 | 执行脚本 |
 |--------|------|----------|
-| `.github/workflows/daily-email.yml` | 每天 UTC 00:00（北京时间 08:00）自动触发，也可手动运行 | `scripts/send-email.js` |
+| `.github/workflows/daily-email.yml` | 每天 UTC 00:07（北京时间 08:07）自动触发，也可手动运行 | `scripts/send-email.js` |
+| `.github/workflows/check-replies.yml` | 每 15 分钟自动检查未读回复邮件，也可手动运行 | `scripts/check-replies.js` |
 | `.github/workflows/score-reply.yml` | 手动触发，输入 `reply`（你的英文回复正文） | `scripts/score-reply.js` |
 | `.github/workflows/weekly-review.yml` | 每周一 UTC 00:15（北京时间周一 08:15）自动触发，也可手动运行 | `scripts/weekly-review.js` |
+
+> GitHub Actions 的 `schedule` 定时触发经常延迟几分钟到几十分钟（尤其整点），这是 GitHub 平台的正常行为；已把每日发信放到 00:07 UTC 降低延迟。需要立刻执行时可在 Actions 页面手动运行。
 
 GitHub Actions 的 cron 使用 **UTC**，北京时间 = UTC+8。修改发信或周报时间只需调整对应工作流中的 `cron` 字段。
 
@@ -91,6 +102,9 @@ npm run email:send
 # 对一段英文回复打分（需配置 OPENROUTER_API_KEY / SUPABASE_*）
 npm run email:score -- "Dear Manager, ..."
 
+# 通过 IMAP 检查未读回复并自动打分（需开启 QQ 邮箱 IMAP 服务）
+npm run email:check
+
 # 生成上一周的回顾并发送回顾邮件
 npm run weekly:review
 ```
@@ -103,6 +117,7 @@ npm run weekly:review
 scripts/
   mail.js              # QQ SMTP 发信封装
   send-email.js        # 每日练习邮件 + 写入 emails_sent
+  check-replies.js     # IMAP 检查未读回复 + 自动打分 + 回邮打分结果
   score-reply.js       # OpenRouter 打分 + 写入 user_replies / scores
   weekly-review.js     # 上一周（北京时间周一至周日）统计、周报入库与邮件发送
   db.js                # Supabase 数据访问函数
@@ -112,6 +127,7 @@ supabase/
   schema.sql           # 表、约束、索引、RLS（在 SQL Editor 执行）
 .github/workflows/
   daily-email.yml
+  check-replies.yml
   score-reply.yml
   weekly-review.yml
   deploy.yml

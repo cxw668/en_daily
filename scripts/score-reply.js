@@ -16,15 +16,9 @@
  */
 
 import fs from 'node:fs'
+import { pathToFileURL } from 'node:url'
 import { findLatestEmailId, storeReply, storeScore } from './db.js'
 
-const reply = (process.env.REPLY_TEXT || '').trim() || process.argv.slice(2).join(' ').trim()
-
-if (!reply) {
-  console.error('❌ 缺少回复正文：请设置 REPLY_TEXT 环境变量，或作为命令行参数传入')
-  console.error('   示例：node scripts/score-reply.js "Dear Manager, ..."')
-  process.exit(1)
-}
 
 const DEFAULT_MODEL = 'nvidia/nemotron-3.5-super-vl:free'
 const OPENROUTER_ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions'
@@ -100,7 +94,7 @@ function recoverScoresByRegex(text) {
 /**
  * 解析模型返回内容。优先整体 JSON.parse，失败时尝试正则提取三项分数。
  */
-function parseLlmResult(rawContent) {
+function parseLlmResult(rawContent, originalReply) {
   if (typeof rawContent !== 'string' || !rawContent.trim()) return null
 
   const cleaned = rawContent
@@ -120,7 +114,7 @@ function parseLlmResult(rawContent) {
         const polished =
           typeof obj.polished_version === 'string' && obj.polished_version.trim()
             ? obj.polished_version.trim()
-            : reply
+            : originalReply
         return {
           correctness,
           politeness,
@@ -146,7 +140,7 @@ function parseLlmResult(rawContent) {
     ...recovered,
     strengths: ['模型返回的内容不是标准 JSON，仅提取到三项分数。'],
     improvements: ['建议结合原文自行检查语法与表达，模型输出格式异常。'],
-    polished_version: reply,
+    polished_version: originalReply,
   }
 }
 
@@ -181,7 +175,8 @@ async function callOpenRouter(text) {
           { role: 'user', content: text },
         ],
         temperature: 0.3,
-        max_tokens: 900,
+        // 该模型会先输出 reasoning，再输出最终 JSON；额度太小会把 JSON 截断
+        max_tokens: 4096,
       }),
       signal: controller.signal,
     })
@@ -200,9 +195,13 @@ async function callOpenRouter(text) {
     }
 
     const data = await res.json()
-    const parsed = parseLlmResult(extractMessageContent(data))
+    const content = extractMessageContent(data)
+    const parsed = parseLlmResult(content, text)
     if (!parsed) {
-      console.warn('⚠️ 无法解析 OpenRouter 返回的打分结果，改用本地规则打分。')
+      const finish = data?.choices?.[0]?.finish_reason || 'unknown'
+      console.warn(
+        `⚠️ 无法解析 OpenRouter 返回的打分结果（finish_reason=${finish}，返回片段：${String(content).slice(0, 120)}），改用本地规则打分。`,
+      )
       return null
     }
 
@@ -367,8 +366,15 @@ async function persistResult({ replyText, result, total, feedbackMarkdown, model
   }
 }
 
-async function main() {
-  const llmResult = await callOpenRouter(reply)
+/**
+ * 对一段英文回复打分，返回结构化结果与 Markdown 反馈。
+ * 供 CLI（score-reply.js）与 IMAP 自动收信（check-replies.js）复用。
+ *
+ * @param {string} replyText
+ * @returns {Promise<{ result: any, total: number, feedbackMarkdown: string, summaryMarkdown: string, modelUsed: string, fallback: boolean }>}
+ */
+export async function scoreReplyText(replyText) {
+  const llmResult = await callOpenRouter(replyText)
 
   let result
   let fallback
@@ -379,20 +385,33 @@ async function main() {
     modelUsed = llmResult.model
   } else {
     fallback = true
-    result = heuristicScore(reply)
+    result = heuristicScore(replyText)
     modelUsed = 'local-rules'
   }
 
   const total = result.correctness + result.politeness + result.suitability
   const feedbackMarkdown = buildFeedbackMarkdown(result, { fallback })
-  const summary = buildSummary(feedbackMarkdown)
+  const summaryMarkdown = buildSummary(feedbackMarkdown)
+
+  return { result, total, feedbackMarkdown, summaryMarkdown, modelUsed, fallback }
+}
+
+async function main() {
+  const reply = (process.env.REPLY_TEXT || '').trim() || process.argv.slice(2).join(' ').trim()
+  if (!reply) {
+    console.error('❌ 缺少回复正文：请设置 REPLY_TEXT 环境变量，或作为参数传入')
+    console.error('   示例：node scripts/score-reply.js "Dear Manager, ..."')
+    process.exit(1)
+  }
+
+  const scored = await scoreReplyText(reply)
 
   const summaryPath = process.env.GITHUB_STEP_SUMMARY
   if (summaryPath) {
-    fs.appendFileSync(summaryPath, summary)
+    fs.appendFileSync(summaryPath, scored.summaryMarkdown)
     console.log(`✅ 打分结果已写入 GITHUB_STEP_SUMMARY：${summaryPath}`)
   } else {
-    console.log(summary)
+    console.log(scored.summaryMarkdown)
   }
 
   console.log('──── 原文 ────')
@@ -401,14 +420,25 @@ async function main() {
 
   await persistResult({
     replyText: reply,
-    result,
-    total,
-    feedbackMarkdown,
-    modelUsed,
+    result: scored.result,
+    total: scored.total,
+    feedbackMarkdown: scored.feedbackMarkdown,
+    modelUsed: scored.modelUsed,
   })
 }
 
-main().catch((err) => {
-  console.error('❌ 打分失败：', err?.message || err)
-  process.exit(1)
-})
+const isDirectRun = (() => {
+  if (!process.argv[1]) return false
+  try {
+    return import.meta.url === pathToFileURL(process.argv[1]).href
+  } catch {
+    return false
+  }
+})()
+
+if (isDirectRun) {
+  main().catch((err) => {
+    console.error('❌ 打分失败：', err?.message || err)
+    process.exit(1)
+  })
+}

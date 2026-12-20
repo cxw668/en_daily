@@ -36,7 +36,8 @@ async function main() {
   console.log('前置步骤（请先完成）：')
   console.log('  1. 登录 QQ 邮箱网页版 mail.qq.com')
   console.log('  2. 设置 → 账户 → 开启 SMTP/IMAP/POP3 服务')
-  console.log('  3. 获取 16 位【授权码】（注意：是授权码，不是 QQ 登录密码！）\n')
+  console.log('  3. 获取 16 位【授权码】（注意：是授权码，不是 QQ 登录密码！）')
+  console.log('  4. 同时开启 IMAP 服务（自动检查回复邮件并打分需要，授权码与 SMTP 共用）\n')
 
   const user = await ask('📧 你的 QQ 邮箱地址（例如 123456@qq.com）：').then((s) => s.trim())
   const pass = await ask('🔐 QQ 邮箱 SMTP 授权码（16 位，输入时不显示）：').then((s) => s.trim())
