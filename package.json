@@ -12,6 +12,7 @@
     "email:send": "node --env-file-if-exists=.env scripts/send-email.js",
     "email:score": "node --env-file-if-exists=.env scripts/score-reply.js",
     "email:check": "node --env-file-if-exists=.env scripts/check-replies.js",
+    "email:score-pending": "node --env-file-if-exists=.env scripts/score-reply.js --pending",
     "weekly:review": "node --env-file-if-exists=.env scripts/weekly-review.js"
   },
   "engines": {

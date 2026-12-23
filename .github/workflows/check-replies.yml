@@ -2,15 +2,55 @@ name: Check Email Replies and Score
 
 on:
   schedule:
-    # 每 15 分钟检查一次未读回复邮件（GitHub cron 可能延迟数分钟）
-    - cron: '*/15 * * * *'
+    # 每天北京时间 12:30 / 21:30 各检查一次（UTC 04:30 / 13:30），不再每 15 分钟轮询
+    - cron: '30 4,13 * * *'
   workflow_dispatch:
+  repository_dispatch:
+    types: [check-replies]
 
 permissions:
   contents: read
 
+concurrency:
+  group: check-email-replies
+  cancel-in-progress: false
+
 jobs:
   check:
+    runs-on: ubuntu-latest
+    outputs:
+      pending_count: ${{ steps.check.outputs.pending_count }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check replies and mark pending
+        id: check
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL || vars.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || vars.SUPABASE_SERVICE_ROLE_KEY }}
+          QQ_SMTP_USER: ${{ secrets.QQ_SMTP_USER || vars.QQ_SMTP_USER }}
+          QQ_SMTP_PASS: ${{ secrets.QQ_SMTP_PASS || vars.QQ_SMTP_PASS }}
+          QQ_SMTP_TO: ${{ secrets.QQ_SMTP_TO || vars.QQ_SMTP_TO }}
+          QQ_SMTP_NAME: ${{ secrets.QQ_SMTP_NAME || vars.QQ_SMTP_NAME }}
+          QQ_IMAP_HOST: ${{ secrets.QQ_IMAP_HOST || vars.QQ_IMAP_HOST }}
+          QQ_IMAP_PORT: ${{ secrets.QQ_IMAP_PORT || vars.QQ_IMAP_PORT }}
+          QQ_IMAP_USER: ${{ secrets.QQ_IMAP_USER || vars.QQ_IMAP_USER }}
+          QQ_IMAP_PASS: ${{ secrets.QQ_IMAP_PASS || vars.QQ_IMAP_PASS }}
+        run: node scripts/check-replies.js
+
+  score:
+    needs: check
+    if: ${{ always() && needs.check.outputs.pending_count != '' && needs.check.outputs.pending_count != '0' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -25,7 +65,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Check replies and score
+      - name: Score pending replies and send feedback
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL || vars.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY || vars.SUPABASE_SERVICE_ROLE_KEY }}
@@ -37,8 +77,4 @@ jobs:
           QQ_SMTP_PASS: ${{ secrets.QQ_SMTP_PASS || vars.QQ_SMTP_PASS }}
           QQ_SMTP_TO: ${{ secrets.QQ_SMTP_TO || vars.QQ_SMTP_TO }}
           QQ_SMTP_NAME: ${{ secrets.QQ_SMTP_NAME || vars.QQ_SMTP_NAME }}
-          QQ_IMAP_HOST: ${{ secrets.QQ_IMAP_HOST || vars.QQ_IMAP_HOST }}
-          QQ_IMAP_PORT: ${{ secrets.QQ_IMAP_PORT || vars.QQ_IMAP_PORT }}
-          QQ_IMAP_USER: ${{ secrets.QQ_IMAP_USER || vars.QQ_IMAP_USER }}
-          QQ_IMAP_PASS: ${{ secrets.QQ_IMAP_PASS || vars.QQ_IMAP_PASS }}
-        run: node scripts/check-replies.js
+        run: node scripts/score-reply.js --pending

@@ -272,6 +272,71 @@ export async function storeScore({
 }
 
 /**
+ * List replies that have not been scored yet.
+ *
+ * A reply is considered pending when no matching row exists in the scores
+ * table; this compares user_replies against scores directly without needing
+ * an extra status column.
+ *
+ * @param {Object} [params]
+ * @param {number} [params.limit] - Max pending replies to return (oldest first)
+ * @returns {Promise<Array<{id: string, email_id: string | null, reply_text: string, source: string, source_message_id: string | null, received_at: string}>>}
+ */
+export async function listUnscoredReplies({ limit = 100 } = {}) {
+  const pageSize = 500
+  const pending = []
+  let from = 0
+
+  while (pending.length < limit) {
+    const { data, error } = await getSupabase()
+      .from('user_replies')
+      .select('id, email_id, reply_text, source, source_message_id, received_at, scores(id)')
+      .order('received_at', { ascending: true })
+      .range(from, from + pageSize - 1)
+
+    if (error) {
+      throw dbError('Failed to list unscored replies from user_replies', error)
+    }
+
+    const rows = data || []
+    for (const row of rows) {
+      if (!Array.isArray(row.scores) || row.scores.length === 0) {
+        const { scores: _scores, ...reply } = row
+        pending.push(reply)
+        if (pending.length >= limit) break
+      }
+    }
+
+    if (rows.length < pageSize) break
+    from += pageSize
+  }
+
+  return pending
+}
+
+/**
+ * List sent practice emails since a timestamp together with their replies and
+ * scores. Used to compare emails_sent / user_replies / scores before checking
+ * IMAP for new replies.
+ *
+ * @param {string} sinceIso - Lower bound for emails_sent.sent_at (inclusive)
+ * @returns {Promise<Array<{id: string, subject: string, sent_at: string, user_replies: Array<{id: string, scores: Array<{id: string}>}>}>>}
+ */
+export async function listSentEmailsWithRepliesSince(sinceIso) {
+  const { data, error } = await getSupabase()
+    .from('emails_sent')
+    .select('id, subject, sent_at, user_replies(id, scores(id))')
+    .gte('sent_at', sinceIso)
+    .order('sent_at', { ascending: false })
+
+  if (error) {
+    throw dbError('Failed to list sent emails with replies from emails_sent', error)
+  }
+
+  return data || []
+}
+
+/**
  * Get weekly stats for a given week range (Monday-Sunday).
  *
  * @param {string} weekStartIso - Week start ISO timestamp (inclusive)

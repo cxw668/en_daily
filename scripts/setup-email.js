@@ -75,7 +75,7 @@ QQ_SMTP_NAME=${name}
   console.log(`  QQ_SMTP_NAME = ${name}\n`)
   console.log('  此外还需在 GitHub Secrets 配置：')
   console.log('    SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY（邮件与打分存储）')
-  console.log('    OPENROUTER_API_KEY（回复打分，模型默认 nvidia/nemotron-3.5-super-vl:free）')
+  console.log('    OPENROUTER_API_KEY（回复打分，默认使用内置免费模型回退链）')
   console.log('    OPENROUTER_MODEL（可选）\n')
   console.log('  数据库表与索引请先在 Supabase SQL Editor 执行 supabase/schema.sql。')
   console.log('添加完成后，每天 08:00（北京时间）将自动收到一封写作练习邮件；每周一 08:15 自动发送周报。')

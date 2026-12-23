@@ -10,19 +10,27 @@
  * 输入：环境变量 REPLY_TEXT（或命令行参数）
  * 输出：打印打分结果，并写入 $GITHUB_STEP_SUMMARY（GitHub Actions 中可查看）
  *
- * 模型：通过 OpenRouter 调用（默认 nvidia/nemotron-3.5-super-vl:free，免费模型）；
- *       若未配置 OPENROUTER_API_KEY 或调用/解析失败，则降级为本地规则打分。
+ * 模型：通过 OpenRouter 调用免费的模型回退链（按顺序尝试，当前均为可用 free 端点）；
+ *       若未配置 OPENROUTER_API_KEY 或所有模型调用/解析失败，则降级为本地规则打分。
  *       打分完成后将回复与打分结果写入 Supabase（失败仅告警，不影响打分输出）。
  */
 
 import fs from 'node:fs'
 import { pathToFileURL } from 'node:url'
-import { findLatestEmailId, storeReply, storeScore } from './db.js'
+import { findLatestEmailId, listUnscoredReplies, storeReply, storeScore } from './db.js'
+import { sendMail } from './mail.js'
+import { markdownToHtml } from './weekly-review.js'
 
 
-const DEFAULT_MODEL = 'nvidia/nemotron-3.5-super-vl:free'
+// 按顺序尝试的免费模型（2026-12-23 用真实打分提示词实测可返回有效 JSON，价格均为 0/0）
+const DEFAULT_MODELS = [
+  'nvidia/nemotron-3-ultra-550b-a55b:free',
+  'openrouter/free',
+  'nvidia/nemotron-3.5-super-vl:free',
+  'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
+]
 const OPENROUTER_ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions'
-const REQUEST_TIMEOUT_MS = 90_000
+const REQUEST_TIMEOUT_MS = 45_000
 
 const SYSTEM_PROMPT = `你是一位职场英语沟通教练。请对用户写的英文邮件/Teams 回复从三个维度打分（每项为 1-10 的整数）：
 1. correctness（语言正确性）：语法、拼写、用词是否准确，是否贴合职场邮件/沟通场景。
@@ -144,23 +152,19 @@ function parseLlmResult(rawContent, originalReply) {
   }
 }
 
-async function callOpenRouter(text) {
-  const apiKey = (process.env.OPENROUTER_API_KEY || '').trim()
-  if (!apiKey) {
-    console.warn('⚠️ 未设置 OPENROUTER_API_KEY，跳过 OpenRouter 调用，使用本地规则打分。')
-    return null
+function resolveModelCandidates() {
+  const candidates = []
+  const single = (process.env.OPENROUTER_MODEL || '').trim()
+  if (single) candidates.push(single)
+  for (const item of (process.env.OPENROUTER_MODELS || '').split(',')) {
+    const model = item.trim()
+    if (model) candidates.push(model)
   }
+  candidates.push(...DEFAULT_MODELS)
+  return [...new Set(candidates)]
+}
 
-  const model = (process.env.OPENROUTER_MODEL || '').trim() || DEFAULT_MODEL
-
-  const headers = {
-    Authorization: `Bearer ${apiKey}`,
-    'Content-Type': 'application/json',
-  }
-  const siteUrl = (process.env.OPENROUTER_SITE_URL || '').trim()
-  if (siteUrl) headers['HTTP-Referer'] = siteUrl
-  headers['X-Title'] = (process.env.OPENROUTER_APP_NAME || '').trim() || 'English Daily'
-
+async function callModel({ apiKey, model, text, headers }) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
 
@@ -175,8 +179,8 @@ async function callOpenRouter(text) {
           { role: 'user', content: text },
         ],
         temperature: 0.3,
-        // 该模型会先输出 reasoning，再输出最终 JSON；额度太小会把 JSON 截断
-        max_tokens: 4096,
+        // 推理模型会先输出 reasoning，再输出最终 JSON；额度太小会把 JSON 截断
+        max_tokens: 8192,
       }),
       signal: controller.signal,
     })
@@ -189,7 +193,7 @@ async function callOpenRouter(text) {
         // ignore body read errors
       }
       console.warn(
-        `⚠️ OpenRouter 返回 HTTP ${res.status}${detail ? `：${detail}` : ''}，改用本地规则打分。`,
+        `⚠️ OpenRouter 模型 ${model} 返回 HTTP ${res.status}${detail ? `：${detail}` : ''}，尝试下一个模型。`,
       )
       return null
     }
@@ -200,24 +204,53 @@ async function callOpenRouter(text) {
     if (!parsed) {
       const finish = data?.choices?.[0]?.finish_reason || 'unknown'
       console.warn(
-        `⚠️ 无法解析 OpenRouter 返回的打分结果（finish_reason=${finish}，返回片段：${String(content).slice(0, 120)}），改用本地规则打分。`,
+        `⚠️ 无法解析 OpenRouter 模型 ${model} 返回的打分结果（finish_reason=${finish}，返回片段：${String(content).slice(0, 120)}），尝试下一个模型。`,
       )
       return null
     }
 
-    return { ...parsed, model }
+    const resolvedModel = typeof data?.model === 'string' && data.model.trim() ? data.model.trim() : model
+    return { ...parsed, model: resolvedModel }
   } catch (err) {
     if (err?.name === 'AbortError') {
       console.warn(
-        `⚠️ OpenRouter 请求超时（${REQUEST_TIMEOUT_MS / 1000} 秒），改用本地规则打分。`,
+        `⚠️ OpenRouter 模型 ${model} 请求超时（${REQUEST_TIMEOUT_MS / 1000} 秒），尝试下一个模型。`,
       )
     } else {
-      console.warn(`⚠️ OpenRouter 请求失败：${err?.message || err}，改用本地规则打分。`)
+      console.warn(`⚠️ OpenRouter 模型 ${model} 请求失败：${err?.message || err}，尝试下一个模型。`)
     }
     return null
   } finally {
     clearTimeout(timer)
   }
+}
+
+async function callOpenRouter(text) {
+  const apiKey = (process.env.OPENROUTER_API_KEY || '').trim()
+  if (!apiKey) {
+    console.warn('⚠️ 未设置 OPENROUTER_API_KEY，跳过 OpenRouter 调用，使用本地规则打分。')
+    return null
+  }
+
+  const headers = {
+    Authorization: `Bearer ${apiKey}`,
+    'Content-Type': 'application/json',
+  }
+  const siteUrl = (process.env.OPENROUTER_SITE_URL || '').trim()
+  if (siteUrl) headers['HTTP-Referer'] = siteUrl
+  headers['X-Title'] = (process.env.OPENROUTER_APP_NAME || '').trim() || 'English Daily'
+
+  // 未显式配置模型时，始终从默认回退链开始；配置了模型则放在最前面
+  const models = resolveModelCandidates()
+  for (const model of models) {
+    const result = await callModel({ apiKey, model, text, headers })
+    if (result) return result
+  }
+
+  console.warn(
+    `⚠️ OpenRouter 模型全部不可用（已尝试 ${models.length} 个：${models.join(', ')}），改用本地规则打分。`,
+  )
+  return null
 }
 
 function heuristicScore(text) {
@@ -367,6 +400,60 @@ async function persistResult({ replyText, result, total, feedbackMarkdown, model
 }
 
 /**
+ * 对数据库里尚未打分的回复逐条打分，写入 scores 并回邮打分结果。
+ * 由 check-replies.yml 在检测到待打分回复后触发。
+ */
+async function scorePendingReplies() {
+  const pending = await listUnscoredReplies({ limit: 1000 })
+  console.log(`📝 待打分回复：${pending.length} 条`)
+
+  let scoredCount = 0
+  let failedCount = 0
+  for (const reply of pending) {
+    try {
+      const scored = await scoreReplyText(reply.reply_text)
+      const scoreRow = await storeScore({
+        reply_id: reply.id,
+        correctness: scored.result.correctness,
+        politeness: scored.result.politeness,
+        suitability: scored.result.suitability,
+        total: scored.total,
+        feedback_markdown: scored.feedbackMarkdown,
+        model_used: scored.modelUsed,
+      })
+      console.log(
+        `✅ 打分完成：reply_id=${reply.id} score_id=${scoreRow.id} model=${scored.modelUsed} total=${scored.total}/30`,
+      )
+      scoredCount += 1
+
+      try {
+        await sendMail({
+          subject: `📊 English Daily 打分结果：${scored.total}/30`,
+          text: scored.feedbackMarkdown,
+          html: markdownToHtml(scored.feedbackMarkdown),
+        })
+        console.log(`✅ 打分结果邮件已发送（reply_id=${reply.id}）`)
+      } catch (err) {
+        console.warn(`⚠️ 打分结果邮件发送失败（分数已存入 Supabase）：${err?.message || err}`)
+      }
+    } catch (err) {
+      failedCount += 1
+      console.error(`❌ 处理待打分回复失败（reply_id=${reply.id}）：${err?.message || err}`)
+    }
+  }
+
+  const summaryPath = process.env.GITHUB_STEP_SUMMARY
+  if (summaryPath) {
+    fs.appendFileSync(
+      summaryPath,
+      `## 📝 待打分回复处理\n\n- 待打分：${pending.length}\n- 成功：${scoredCount}\n- 失败：${failedCount}\n`,
+    )
+  }
+
+  if (failedCount > 0) process.exit(1)
+}
+
+/**
  * 对一段英文回复打分，返回结构化结果与 Markdown 反馈。
  * 供 CLI（score-reply.js）与 IMAP 自动收信（check-replies.js）复用。
  *
@@ -397,6 +484,13 @@ export async function scoreReplyText(replyText) {
 }
 
 async function main() {
+  const pendingOnly =
+    process.argv.includes('--pending') || (process.env.SCORE_PENDING || '').trim() === '1'
+  if (pendingOnly) {
+    await scorePendingReplies()
+    return
+  }
+
   const reply = (process.env.REPLY_TEXT || '').trim() || process.argv.slice(2).join(' ').trim()
   if (!reply) {
     console.error('❌ 缺少回复正文：请设置 REPLY_TEXT 环境变量，或作为参数传入')

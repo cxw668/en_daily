@@ -9,11 +9,13 @@ QQ 邮箱 SMTP 发送今日写作练习邮件 → 记录写入 Supabase emails_s
         ↓
 你直接回复这封邮件（写出英文答案）
         ↓
-check-replies.yml 每 15 分钟通过 IMAP 回溯最近 7 天邮件（已读未读都检查，按 Message-ID 去重）
+check-replies.yml 每天 12:30 / 21:30（北京时间）通过 IMAP 回溯最近 7 天邮件
         ↓
-score-reply 逻辑调用 OpenRouter 模型（默认 nvidia/nemotron-3.5-super-vl:free）打分
+对比 Supabase emails_sent / user_replies / scores：新回复写入 user_replies（没有 scores 行 = 待打分标记）
         ↓
-回复写入 user_replies（source_message_id 去重），打分写入 scores，并回邮打分结果
+仅当数据库存在待打分回复时触发 score 任务
+        ↓
+读取 user_replies 中未打分的行 → OpenRouter 免费模型回退链打分 → 写入 scores 并回邮打分结果
         ↓
 每周一 08:15（北京时间） weekly-review.yml
         ↓
@@ -43,7 +45,7 @@ score-reply 逻辑调用 OpenRouter 模型（默认 nvidia/nemotron-3.5-super-vl
 
 ### 2. 获取 OpenRouter API Key
 
-在 <https://openrouter.ai/keys> 创建 API Key。默认模型已设为 `nvidia/nemotron-3.5-super-vl:free`；当模型限流、超时或返回无法解析时，脚本会自动降级为本地规则打分并在结果中注明，不会中断流程。
+在 <https://openrouter.ai/keys> 创建 API Key。未配置模型变量时会按内置的免费模型回退链依次尝试（当前为 `nvidia/nemotron-3-ultra-550b-a55b:free`、`openrouter/free`、`nvidia/nemotron-3.5-super-vl:free`、`nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`）；当所有模型都限流、超时或返回无法解析时，脚本会自动降级为本地规则打分并在结果中注明，不会中断流程。
 
 ### 3. 获取 QQ 邮箱 SMTP 授权码
 
@@ -64,7 +66,7 @@ score-reply 逻辑调用 OpenRouter 模型（默认 nvidia/nemotron-3.5-super-vl
 | `SUPABASE_URL` | 是 | Supabase 项目 URL，如 `https://xxxx.supabase.co` |
 | `SUPABASE_SERVICE_ROLE_KEY` | 是 | Supabase service_role 密钥，务必放在 Secrets |
 | `OPENROUTER_API_KEY` | 是 | OpenRouter API Key，务必放在 Secrets |
-| `OPENROUTER_MODEL` | 否 | 默认 `nvidia/nemotron-3.5-super-vl:free` |
+| `OPENROUTER_MODEL` | 否 | 不填则使用脚本内置的免费模型回退链 |
 | `OPENROUTER_SITE_URL` | 否 | OpenRouter 请求头 `HTTP-Referer` |
 | `OPENROUTER_APP_NAME` | 否 | OpenRouter 请求头 `X-Title`，默认 `English Daily` |
 | `QQ_SMTP_USER` | 是 | 发件 QQ 邮箱地址 |
@@ -85,7 +87,7 @@ score-reply 逻辑调用 OpenRouter 模型（默认 nvidia/nemotron-3.5-super-vl
 | 工作流 | 触发 | 执行脚本 |
 |--------|------|----------|
 | `.github/workflows/daily-email.yml` | 每天 UTC 00:07（北京时间 08:07）自动触发，也可手动运行 | `scripts/send-email.js` |
-| `.github/workflows/check-replies.yml` | 每 15 分钟自动检查未读回复邮件，也可手动运行 | `scripts/check-replies.js` |
+| `.github/workflows/check-replies.yml` | 每天北京时间 12:30 / 21:30 自动触发，也支持手动运行与 `repository_dispatch`（`check-replies`） | `scripts/check-replies.js` + `scripts/score-reply.js --pending` |
 | `.github/workflows/score-reply.yml` | 手动触发，输入 `reply`（你的英文回复正文） | `scripts/score-reply.js` |
 | `.github/workflows/weekly-review.yml` | 每周一 UTC 00:15（北京时间周一 08:15）自动触发，也可手动运行 | `scripts/weekly-review.js` |
 
@@ -104,8 +106,11 @@ npm run email:send
 # 对一段英文回复打分（需配置 OPENROUTER_API_KEY / SUPABASE_*）
 npm run email:score -- "Dear Manager, ..."
 
-# 通过 IMAP 检查未读回复并自动打分（需开启 QQ 邮箱 IMAP 服务）
+# 通过 IMAP 检查回复并在 user_replies 中标记待打分（需开启 QQ 邮箱 IMAP 服务）
 npm run email:check
+
+# 对 user_replies 中尚未打分的回复补打分并回邮结果
+npm run email:score-pending
 
 # 生成上一周的回顾并发送回顾邮件
 npm run weekly:review
@@ -119,8 +124,8 @@ npm run weekly:review
 scripts/
   mail.js              # QQ SMTP 发信封装
   send-email.js        # 每日练习邮件 + 写入 emails_sent
-  check-replies.js     # IMAP 检查未读回复 + 自动打分 + 回邮打分结果
-  score-reply.js       # OpenRouter 打分 + 写入 user_replies / scores
+  check-replies.js     # IMAP 检查回复、对比数据库、标记待打分
+  score-reply.js       # OpenRouter 模型回退链打分（支持 --pending 处理数据库待打分回复）
   weekly-review.js     # 上一周（北京时间周一至周日）统计、周报入库与邮件发送
   db.js                # Supabase 数据访问函数
   supabase.js          # 懒加载 Supabase 客户端

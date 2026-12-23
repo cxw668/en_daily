@@ -5,31 +5,30 @@
  * 通过 IMAP 回溯最近 7 天的 QQ 邮箱邮件（不限于未读），识别其中的练习回复：
  *   1. 识别回复（主题含 English Daily 且为 Re:/回复:，或 In-Reply-To 命中已发邮件）
  *   2. 清理引用的原邮件内容，只保留用户新写的英文正文
- *   3. 复用 score-reply.js 的打分逻辑（OpenRouter，失败降级本地规则）
- *   4. 写入 Supabase user_replies（source='imap'，用 source_message_id 去重）与 scores
- *   5. 把打分结果邮件发回给用户，并将该邮件标记为已读
+ *   3. 与 Supabase 的 emails_sent / user_replies / scores 对比：已打分跳过，
+ *      新回复只写入 user_replies（没有 scores 行即为「待打分」标记），不在本脚本里打分
+ *   4. 输出待打分数量 pending_count，供工作流决定是否触发 score-pending 打分任务
+ *   5. 将已处理的回复邮件标记为已读
  *
  * 需要环境变量：
  *   QQ_SMTP_USER / QQ_SMTP_PASS（与发信共用，授权码需开启 IMAP 服务）
  *   SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY
- *   OPENROUTER_API_KEY / OPENROUTER_MODEL（可选）
  *   QQ_IMAP_HOST（可选，默认 imap.qq.com）
  *   QQ_IMAP_PORT（可选，默认 993）
  */
 
+import fs from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { ImapFlow } from 'imapflow'
 import { simpleParser } from 'mailparser'
-import { scoreReplyText } from './score-reply.js'
 import {
   findEmailIdByMessageId,
   findLatestEmailId,
   findReplyBySourceMessageId,
+  listSentEmailsWithRepliesSince,
+  listUnscoredReplies,
   storeReply,
-  storeScore,
 } from './db.js'
-import { sendMail } from './mail.js'
-import { markdownToHtml } from './weekly-review.js'
 
 const LOOKBACK_DAYS = 7
 
@@ -72,7 +71,12 @@ export function cleanReplyText(raw) {
     if (/^\s*>/.test(line)) continue
     kept.push(line)
   }
-  return kept.join('\n').replace(/\n{3,}/g, '\n\n').trim()
+  return kept
+    .join('\n')
+    .replace(/&nbsp;|\u00a0/gi, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
 }
 
 function isDailyReply(subject, hasInReplyTo) {
@@ -123,8 +127,8 @@ async function resolveEmailId(parsed) {
 }
 
 /**
- * 处理一封已解析的回复邮件：去重、打分、入库、回邮。
- * 返回 'processed' | 'duplicate' | 'skipped'。
+ * 处理一封已解析的回复邮件：识别、去重、写入 user_replies 标记为待打分。
+ * 返回 'marked' | 'duplicate' | 'skipped'。
  */
 async function processMessage(parsed) {
   const subject = parsed.subject || ''
@@ -147,7 +151,6 @@ async function processMessage(parsed) {
   }
 
   const emailId = matchedEmailId || (await resolveEmailId(parsed))
-  const scored = await scoreReplyText(replyText)
 
   const replyRow = await storeReply({
     email_id: emailId,
@@ -155,36 +158,14 @@ async function processMessage(parsed) {
     source: 'imap',
     source_message_id: sourceMessageId,
   })
-  console.log(`✅ 回复已保存到 Supabase：reply_id=${replyRow.id}，关联邮件=${emailId ?? '(无)'}`)
+  console.log(`🏷️ 新回复已标记待打分：reply_id=${replyRow.id}，关联邮件=${emailId ?? '(无)'}`)
 
-  const scoreRow = await storeScore({
-    reply_id: replyRow.id,
-    correctness: scored.result.correctness,
-    politeness: scored.result.politeness,
-    suitability: scored.result.suitability,
-    total: scored.total,
-    feedback_markdown: scored.feedbackMarkdown,
-    model_used: scored.modelUsed,
-  })
-  console.log(`✅ 打分结果已保存到 Supabase：score_id=${scoreRow.id}（${scored.modelUsed}）`)
-
-  try {
-    await sendMail({
-      subject: `📊 English Daily 打分结果：${scored.total}/30`,
-      text: scored.feedbackMarkdown,
-      html: markdownToHtml(scored.feedbackMarkdown),
-    })
-    console.log('✅ 打分结果邮件已发送')
-  } catch (err) {
-    console.warn(`⚠️ 打分结果邮件发送失败（分数已存入 Supabase）：${err?.message || err}`)
-  }
-
-  return 'processed'
+  return 'marked'
 }
 
 function getImapConfig() {
   const user = process.env.QQ_IMAP_USER || process.env.QQ_SMTP_USER
-  const pass = process.env.QQ_IMAP_PASS || process.env.QQ_SMTP_PASS
+  const pass = process.env.QQ_IMAP_PASS || process.env.QQ_SMTP_PASS || process.env.QQ_SMTP
   if (!user || !pass) {
     throw new Error('缺少 QQ_IMAP_USER/QQ_SMTP_USER 或 QQ_IMAP_PASS/QQ_SMTP_PASS，无法连接 IMAP')
   }
@@ -197,59 +178,113 @@ function getImapConfig() {
   }
 }
 
-async function main() {
+async function checkImapReplies(since, results) {
   const client = new ImapFlow(getImapConfig())
-  const results = { processed: 0, duplicate: 0, skipped: 0, failed: 0 }
-
-  await client.connect()
-  console.log('📬 已连接 IMAP 邮箱，开始回溯最近 7 天的回复邮件…')
-
-  const lock = await client.getMailboxLock('INBOX')
+  let connected = false
   try {
-    const since = new Date(Date.now() - LOOKBACK_DAYS * 24 * 60 * 60 * 1000)
-    // 不限定未读：即使回复已被打开，也能补打分；重复邮件由 source_message_id 去重
-    const uids = await client.search({ since }, { uid: true })
-    console.log(`🔎 最近 ${LOOKBACK_DAYS} 天邮件：${uids.length} 封（已读未读都检查）`)
+    await client.connect()
+    connected = true
+    console.log('📬 已连接 IMAP 邮箱，开始回溯最近 7 天的回复邮件…')
 
-    for (const uid of uids) {
-      let message
-      try {
-        message = await client.fetchOne(uid, { uid: true, source: true }, { uid: true })
-      } catch (err) {
-        console.error(`❌ 读取 UID=${uid} 失败：${err?.message || err}`)
-        results.failed += 1
-        continue
-      }
-      if (!message || !message.source) continue
+    const lock = await client.getMailboxLock('INBOX')
+    try {
+      const uids = await client.search({ since }, { uid: true })
+      console.log(`🔎 最近 ${LOOKBACK_DAYS} 天邮件：${uids.length} 封（已读未读都检查）`)
 
-      try {
-        const parsed = await simpleParser(message.source)
-        const outcome = await processMessage(parsed)
-        results[outcome] += 1
-        if (outcome === 'processed' || outcome === 'duplicate') {
-          await client.messageFlagsAdd(uid, ['\\Seen'], { uid: true })
+      for (const uid of uids) {
+        let message
+        try {
+          message = await client.fetchOne(uid, { uid: true, source: true }, { uid: true })
+        } catch (err) {
+          console.error(`❌ 读取 UID=${uid} 失败：${err?.message || err}`)
+          results.failed += 1
+          continue
         }
-      } catch (err) {
-        console.error(`❌ 处理 UID=${uid} 失败：${err?.message || err}`)
-        results.failed += 1
+        if (!message || !message.source) continue
+
+        try {
+          const parsed = await simpleParser(message.source)
+          const outcome = await processMessage(parsed)
+          results[outcome] += 1
+          if (outcome === 'marked' || outcome === 'duplicate') {
+            await client.messageFlagsAdd(uid, ['\\Seen'], { uid: true })
+          }
+        } catch (err) {
+          console.error(`❌ 处理 UID=${uid} 失败：${err?.message || err}`)
+          results.failed += 1
+        }
       }
+    } finally {
+      lock.release()
     }
   } finally {
-    lock.release()
-    await client.logout()
+    if (connected) {
+      try {
+        await client.logout()
+      } catch {
+        // ignore logout errors
+      }
+    }
+  }
+}
+
+async function main() {
+  const results = { marked: 0, duplicate: 0, skipped: 0, failed: 0 }
+  const since = new Date(Date.now() - LOOKBACK_DAYS * 24 * 60 * 60 * 1000)
+
+  // 先对比数据库三张表：已发邮件 / 已有回复 / 已有打分（没有 scores 行即待打分）
+  let dbStats = null
+  try {
+    const [recentEmails, unscored] = await Promise.all([
+      listSentEmailsWithRepliesSince(since.toISOString()),
+      listUnscoredReplies({ limit: 1000 }),
+    ])
+    dbStats = {
+      recentEmails: recentEmails.length,
+      repliedEmails: recentEmails.filter(
+        (email) => Array.isArray(email.user_replies) && email.user_replies.length > 0,
+      ).length,
+      pendingReplies: unscored.length,
+    }
+    console.log(
+      `📊 数据库对比：最近 ${LOOKBACK_DAYS} 天已发练习 ${dbStats.recentEmails} 封，已有回复 ${dbStats.repliedEmails} 封，待打分回复 ${dbStats.pendingReplies} 条`,
+    )
+  } catch (err) {
+    console.warn(`⚠️ 读取 Supabase 对比数据失败，继续执行 IMAP 检查：${err?.message || err}`)
+  }
+
+  if (dbStats && dbStats.recentEmails === 0) {
+    console.log(`ℹ️ 最近 ${LOOKBACK_DAYS} 天没有练习邮件记录，跳过 IMAP 检查。`)
+  } else {
+    try {
+      await checkImapReplies(since, results)
+    } catch (err) {
+      console.error(`❌ IMAP 检查失败：${err?.message || err}`)
+      results.failed += 1
+    }
+  }
+
+  let pendingCount = dbStats?.pendingReplies ?? 0
+  try {
+    pendingCount = (await listUnscoredReplies({ limit: 1000 })).length
+  } catch (err) {
+    console.warn(`⚠️ 统计待打分回复失败，使用检查前数量：${err?.message || err}`)
   }
 
   console.log(
-    `📊 检查完成：processed=${results.processed} duplicate=${results.duplicate} skipped=${results.skipped} failed=${results.failed}`,
+    `📊 检查完成：marked=${results.marked} duplicate=${results.duplicate} skipped=${results.skipped} failed=${results.failed} pending=${pendingCount}`,
   )
 
   const summaryPath = process.env.GITHUB_STEP_SUMMARY
   if (summaryPath) {
-    const fs = await import('node:fs')
     fs.appendFileSync(
       summaryPath,
-      `## 📬 回复邮件检查\n\n- 已打分：${results.processed}\n- 重复跳过：${results.duplicate}\n- 非回复跳过：${results.skipped}\n- 失败：${results.failed}\n`,
+      `## 📬 回复邮件检查\n\n- 新标记待打分：${results.marked}\n- 重复跳过：${results.duplicate}\n- 非回复跳过：${results.skipped}\n- 失败：${results.failed}\n- 数据库待打分总数：${pendingCount}\n`,
     )
+  }
+
+  if (process.env.GITHUB_OUTPUT) {
+    fs.appendFileSync(process.env.GITHUB_OUTPUT, `pending_count=${pendingCount}\n`)
   }
 
   if (results.failed > 0) process.exit(1)
